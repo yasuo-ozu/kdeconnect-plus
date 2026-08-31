@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Share WiFi credentials between Linux and Android via QR codes.
+# Reads from NetworkManager, generates WIFI: URI for scanning.
+set -euo pipefail
+
+KDECONNECT_DBUS="org.kde.kdeconnect"
+DEVICE_PATH_PREFIX="/modules/kdeconnect/devices"
+
+usage() {
+    cat <<'EOF'
+Usage: kdeconnect-wifi-share [OPTIONS] COMMAND [ARGS...]
+
+Share WiFi network credentials between Linux and Android via KDE Connect.
+
+Commands:
+  show [SSID]             Show current (or named) WiFi as QR code in terminal
+  send <device> [SSID]    Send WiFi credentials to a KDE Connect device (clipboard)
+  list                    List saved WiFi networks with passwords
+  qr [SSID]              Generate WiFi QR code as PNG file
+
+Options:
+  -h, --help              Show this help
+EOF
+}
+
+get_wifi_creds() {
+    local ssid="${1:-}"
+    if [ -z "$ssid" ]; then
+        ssid=$(nmcli -t -f active,ssid dev wifi | grep '^yes:' | cut -d: -f2-)
+        if [ -z "$ssid" ]; then
+            echo "Error: not connected to any WiFi network" >&2
+            return 1
+        fi
+    fi
+
+    local security password
+    security=$(nmcli -s -g 802-11-wireless-security.key-mgmt connection show "$ssid" 2>/dev/null || echo "")
+    password=$(nmcli -s -g 802-11-wireless-security.psk connection show "$ssid" 2>/dev/null || echo "")
+
+    local auth_type="nopass"
+    case "$security" in
+        wpa-psk|sae) auth_type="WPA" ;;
+        wpa-eap) auth_type="WPA2-EAP" ;;
+        *) auth_type="nopass" ;;
+    esac
+
+    echo "$ssid"
+    echo "$auth_type"
+    echo "$password"
+}
+
+wifi_qr_string() {
+    local ssid auth password
+    read -r ssid
+    read -r auth
+    read -r password
+    if [ "$auth" = "nopass" ]; then
+        printf 'WIFI:T:nopass;S:%s;;' "$ssid"
+    else
+        printf 'WIFI:T:%s;S:%s;P:%s;;' "$auth" "$ssid" "$password"
+    fi
+}
+
+cmd_show() {
+    local creds
+    creds=$(get_wifi_creds "${1:-}")
+    local qr_str
+    qr_str=$(echo "$creds" | wifi_qr_string)
+    local ssid
+    ssid=$(echo "$creds" | head -1)
+    echo "WiFi: $ssid"
+    echo "$qr_str" | qrencode -t UTF8
+    echo ""
+    echo "Scan this QR code on your Android device to connect."
+}
+
+cmd_send() {
+    local device_query="$1"
+    local ssid="${2:-}"
+
+    local creds
+    creds=$(get_wifi_creds "$ssid")
+    local qr_str
+    qr_str=$(echo "$creds" | wifi_qr_string)
+    ssid=$(echo "$creds" | head -1)
+
+    local devices dev_id=""
+    devices=$(dbus-send --print-reply --dest="$KDECONNECT_DBUS" \
+        /modules/kdeconnect \
+        org.kde.kdeconnect.daemon.devices 2>/dev/null |
+        grep -oP 'string "\K[^"]+' || true)
+
+    for id in $devices; do
+        local name
+        name=$(dbus-send --print-reply --dest="$KDECONNECT_DBUS" \
+            "$DEVICE_PATH_PREFIX/$id" \
+            org.freedesktop.DBus.Properties.Get \
+            string:org.kde.kdeconnect.device string:name 2>/dev/null |
+            grep -oP 'string "\K[^"]+' || echo "$id")
+        if [[ "$id" == "$device_query" ]] || [[ "${name,,}" == *"${device_query,,}"* ]]; then
+            dev_id="$id"
+            break
+        fi
+    done
+
+    if [ -z "$dev_id" ]; then
+        echo "Error: device '$device_query' not found" >&2
+        return 1
+    fi
+
+    dbus-send --dest="$KDECONNECT_DBUS" \
+        "$DEVICE_PATH_PREFIX/$dev_id/clipboard" \
+        org.kde.kdeconnect.device.clipboard.sendClipboard \
+        string:"$qr_str"
+
+    echo "WiFi credentials for '$ssid' sent to device clipboard."
+    echo "On Android: paste into any QR reader or WiFi settings."
+}
+
+cmd_list() {
+    echo "Saved WiFi networks:"
+    echo ""
+    nmcli -s -g NAME,TYPE connection show | grep ':802-11-wireless$' | while IFS=: read -r name _type; do
+        local password
+        password=$(nmcli -s -g 802-11-wireless-security.psk connection show "$name" 2>/dev/null || echo "(open)")
+        printf "  %-30s %s\n" "$name" "$password"
+    done
+}
+
+cmd_qr() {
+    local creds
+    creds=$(get_wifi_creds "${1:-}")
+    local qr_str
+    qr_str=$(echo "$creds" | wifi_qr_string)
+    local ssid
+    ssid=$(echo "$creds" | head -1)
+    local outfile="wifi-${ssid// /_}.png"
+    echo "$qr_str" | qrencode -o "$outfile" -s 10
+    echo "QR code saved to $outfile"
+}
+
+case "${1:-}" in
+    -h|--help|"")
+        usage
+        ;;
+    show)
+        cmd_show "${2:-}"
+        ;;
+    send)
+        [[ $# -ge 2 ]] || { echo "Usage: $0 send <device> [SSID]" >&2; exit 1; }
+        cmd_send "$2" "${3:-}"
+        ;;
+    list)
+        cmd_list
+        ;;
+    qr)
+        cmd_qr "${2:-}"
+        ;;
+    *)
+        echo "Unknown command: $1" >&2
+        usage
+        exit 1
+        ;;
+esac

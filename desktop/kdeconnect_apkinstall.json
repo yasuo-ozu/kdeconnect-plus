@@ -1,0 +1,22 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "ozu@rust-systems.com",
+                "Name": "yasuo-ozu"
+            }
+        ],
+        "Description": "Send and install APK files on a connected Android device",
+        "EnabledByDefault": false,
+        "Icon": "package-x-generic",
+        "License": "GPL",
+        "Name": "APK Install"
+    },
+    "X-KdeConnect-OutgoingPacketType": [
+        "kdeconnect.apkinstall",
+        "kdeconnect.apkinstall.request"
+    ],
+    "X-KdeConnect-SupportedPacketType": [
+        "kdeconnect.apkinstall.response"
+    ]
+}
